@@ -23,11 +23,11 @@ export function IconMark({ className, size = 24 }: P) {
   // Two parties meeting — overlapping rounded squares with a check.
   return (
     <svg {...svgProps(size, className)} fill="none">
-      <rect x="3" y="3" width="13" height="13" rx="4" fill="#54c8ea" opacity="0.92" />
-      <rect x="8" y="8" width="13" height="13" rx="4" fill="#f0a652" opacity="0.92" />
+      <rect x="3" y="3" width="13" height="13" rx="4" fill="#7a4dff" />
+      <rect x="8" y="8" width="13" height="13" rx="4" fill="#ff6a1a" />
       <path
         d="M10.4 12.4l2 2 3.4-3.8"
-        stroke="#0c0f16"
+        stroke="#ffffff"
         strokeWidth="2.1"
         strokeLinecap="round"
         strokeLinejoin="round"

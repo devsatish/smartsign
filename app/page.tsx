@@ -1,14 +1,24 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type {
+  A2ATrace,
   AgentMove,
+  Approval,
+  AuditEvent,
+  Bounds,
   Contract,
   DealRecord,
   DealTerms,
+  Envelope,
+  EnvelopeParty,
   ExecutionReceipt,
   MppStep,
   Party,
+  PolicyBlock,
+  ScenarioConfig,
+  SealedDraft,
   SignatureRecord,
   StreamEvent,
 } from "@/lib/types";
@@ -16,11 +26,15 @@ import { streamEvents } from "@/lib/sse-client";
 import {
   BUYER_PROFILE,
   VENDOR_PROFILE,
-  BUYER_MANDATE,
-  VENDOR_MANDATE,
-  DEAL,
+  DEFAULT_CONFIG,
   DEFAULT_GUARDRAIL_THRESHOLD,
+  PRINCIPAL_TITLE,
 } from "@/lib/scenario";
+import type { Directory } from "@/lib/directory";
+import { LAST_ENVELOPE_KEY } from "@/lib/envelope-client";
+import { ConvergenceChart } from "@/components/ConvergenceChart";
+import { TrustPanel } from "@/components/TrustPanel";
+import { ProtocolPanel } from "@/components/ProtocolPanel";
 import { TERM_FIELDS, usd, usd0 } from "@/lib/format";
 import { AgentPanel, type AgentStatus } from "@/components/AgentPanel";
 import { MoveCard } from "@/components/MoveCard";
@@ -31,7 +45,6 @@ import {
   IconMark,
   IconBolt,
   IconRefresh,
-  IconSpark,
   IconSeal,
   IconPause,
   IconShield,
@@ -49,7 +62,42 @@ type Phase =
   | "executed"
   | "failed";
 
-const PHASES = ["Negotiate", "Draft", "Govern", "Sign", "Settle"];
+const PHASES = ["Negotiate", "Write contract", "Approve", "Sign", "Pay"];
+
+type View = "deal" | "trust" | "protocol";
+
+/** One-click setups that show the three outcomes worth seeing. */
+const PRESETS: {
+  id: string;
+  label: string;
+  hint: string;
+  config: ScenarioConfig;
+}[] = [
+  {
+    id: "balanced",
+    label: "Room to agree",
+    hint: "Their limits overlap, so expect a deal in five to eight rounds.",
+    config: DEFAULT_CONFIG,
+  },
+  {
+    id: "tight",
+    label: "Tight budget",
+    hint: "Meridian's total budget drops to $80,000. ATLAS has to trade volume or term to fit.",
+    config: {
+      ...DEFAULT_CONFIG,
+      buyer: { ...DEFAULT_CONFIG.buyer, tcv: { max: 80_000 } },
+    },
+  },
+  {
+    id: "nodeal",
+    label: "No overlap",
+    hint: "ATLAS can pay at most $5. NIMBUS cannot go below $5.50. Expect no deal.",
+    config: {
+      ...DEFAULT_CONFIG,
+      buyer: { ...DEFAULT_CONFIG.buyer, pricePerMillionTokens: { max: 5 } },
+    },
+  },
+];
 
 interface GateState {
   decision: "auto" | "approval_required";
@@ -86,12 +134,28 @@ export default function Page() {
   );
   const [busy, setBusy] = useState(false);
 
+  const [view, setView] = useState<View>("deal");
+  // Bumped on each new run so per-run panel state starts clean.
+  const [runId, setRunId] = useState(0);
+  const [config, setConfig] = useState<ScenarioConfig>(DEFAULT_CONFIG);
+  const [presetId, setPresetId] = useState<string | null>("balanced");
+  const [directory, setDirectory] = useState<Directory | null>(null);
+  const [parties, setParties] = useState<EnvelopeParty[]>([]);
+  const [blocks, setBlocks] = useState<PolicyBlock[]>([]);
+  const [traces, setTraces] = useState<A2ATrace[]>([]);
+  const [audit, setAudit] = useState<AuditEvent[]>([]);
+  const [approval, setApproval] = useState<Approval | null>(null);
+  const [envelope, setEnvelope] = useState<Envelope | null>(null);
+  const draftRef = useRef<SealedDraft | null>(null);
+
+  useEffect(() => {
+    fetch("/a2a")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: Directory | null) => setDirectory(d))
+      .catch(() => setDirectory(null));
+  }, []);
+
   const contractRef = useRef<Contract | null>(null);
-  const feedEndRef = useRef<HTMLDivElement>(null);
-  const contractElRef = useRef<HTMLDivElement>(null);
-  const gateElRef = useRef<HTMLDivElement>(null);
-  const mppElRef = useRef<HTMLDivElement>(null);
-  const receiptElRef = useRef<HTMLDivElement>(null);
 
   // ---- event handling ------------------------------------------------------
 
@@ -128,6 +192,35 @@ export default function Page() {
         break;
       case "signature":
         setSignatures((p) => [...p, ev.signature]);
+        break;
+      case "parties":
+        setParties(ev.parties);
+        break;
+      case "policy_block":
+        setBlocks((p) => [...p, ev.block]);
+        break;
+      case "a2a":
+        setTraces((p) => [...p, ev.trace]);
+        break;
+      case "audit":
+        setAudit((p) => [...p, ev.event]);
+        break;
+      case "draft":
+        draftRef.current = ev.draft;
+        break;
+      case "approval":
+        setApproval(ev.approval);
+        break;
+      case "envelope":
+        setEnvelope(ev.envelope);
+        try {
+          window.localStorage.setItem(
+            LAST_ENVELOPE_KEY,
+            JSON.stringify(ev.envelope, null, 2)
+          );
+        } catch {
+          // Storage is a convenience for the standalone verifier only.
+        }
         break;
       case "mpp":
         setMppSteps((p) => [...p, ev.step]);
@@ -166,14 +259,27 @@ export default function Page() {
       vendor: VENDOR_PROFILE.walletStart,
     });
     contractRef.current = null;
+    draftRef.current = null;
+    setParties([]);
+    setBlocks([]);
+    setTraces([]);
+    setAudit([]);
+    setApproval(null);
+    setEnvelope(null);
+    setRunId((n) => n + 1);
+    setView("deal");
   }
 
-  async function runFinalize(c: Contract) {
+  async function runFinalize(draft: SealedDraft, approve: boolean) {
     setPhase("finalizing");
     setBusy(true);
-    setStatusText("Preparing execution…");
+    setStatusText("Getting ready to sign…");
     try {
-      for await (const ev of streamEvents("/api/finalize", { contract: c })) {
+      for await (const ev of streamEvents("/api/finalize", {
+        draft,
+        config,
+        approve,
+      })) {
         handleEvent(ev);
       }
     } catch (e) {
@@ -190,7 +296,7 @@ export default function Page() {
     resetState();
     setPhase("negotiating");
     setBusy(true);
-    setStatusText("Opening a secure agent-to-agent negotiation channel…");
+    setStatusText("Starting…");
 
     const threshold = Math.max(
       0,
@@ -203,6 +309,7 @@ export default function Page() {
       for await (const ev of streamEvents("/api/negotiate", {
         guardrailEnabled,
         guardrailThreshold: threshold,
+        config,
       })) {
         handleEvent(ev);
         if (ev.type === "gate" && ev.decision === "auto") autoNext = true;
@@ -216,59 +323,24 @@ export default function Page() {
       return;
     }
 
-    if (autoNext && contractRef.current) {
-      await runFinalize(contractRef.current);
+    if (autoNext && draftRef.current) {
+      await runFinalize(draftRef.current, false);
     } else {
       setBusy(false);
     }
   }
 
   function approve() {
-    if (contractRef.current) runFinalize(contractRef.current);
+    if (draftRef.current) runFinalize(draftRef.current, true);
   }
 
   function reject() {
     setFailure({
       reason:
-        "The agreement was rejected by the human reviewer at the governance checkpoint. No signatures were applied and no funds moved.",
+        "You rejected the deal. Nothing was signed and no money moved.",
     });
     setPhase("failed");
   }
-
-  // ---- auto-scroll to follow the live action -------------------------------
-
-  useEffect(() => {
-    let el: HTMLElement | null = null;
-    let block: ScrollLogicalPosition = "start";
-    if (receipt) {
-      el = receiptElRef.current;
-      block = "end";
-    } else if (mppSteps.length > 0) {
-      el = mppElRef.current;
-      block = "end";
-    } else if (signatures.length > 0) {
-      el = contractElRef.current;
-      block = "end";
-    } else if (phase === "gate") {
-      el = gateElRef.current;
-      block = "center";
-    } else if (contract) {
-      el = contractElRef.current;
-      block = "start";
-    } else if (moves.length > 0) {
-      el = feedEndRef.current;
-      block = "end";
-    }
-    el?.scrollIntoView({ behavior: "smooth", block });
-  }, [
-    moves.length,
-    agreement,
-    contract,
-    phase,
-    signatures.length,
-    mppSteps.length,
-    receipt,
-  ]);
 
   // ---- derived view state --------------------------------------------------
 
@@ -307,33 +379,33 @@ export default function Page() {
 
   function statusFor(party: Party): AgentStatus {
     if (phase === "executed")
-      return { text: "Agreement executed", tone: "done" };
-    if (phase === "failed") return { text: "Negotiation closed", tone: "idle" };
+      return { text: "Signed", tone: "done" };
+    if (phase === "failed") return { text: "Stopped", tone: "idle" };
     if (phase === "finalizing") {
       if (signatures.some((s) => s.party === party))
-        return { text: "Signed · verified", tone: "done" };
+        return { text: "Signed", tone: "done" };
       if (pendingParty === party)
-        return { text: "Signing the agreement…", tone: "live" };
-      return { text: "Awaiting signature", tone: "idle" };
+        return { text: "Signing…", tone: "live" };
+      return { text: "Next to sign", tone: "idle" };
     }
     if (phase === "gate")
-      return { text: "Holding for human approval", tone: "idle" };
-    if (phase === "drafting") return { text: "Terms agreed", tone: party };
+      return { text: "Waiting for approval", tone: "idle" };
+    if (phase === "drafting") return { text: "Agreed", tone: party };
     if (phase === "negotiating") {
-      if (agreement) return { text: "Terms agreed", tone: party };
+      if (agreement) return { text: "Agreed", tone: party };
       const liveParty: Party =
         moves.length === 0
           ? "vendor"
           : moves[moves.length - 1].party === "buyer"
             ? "vendor"
             : "buyer";
-      if (liveParty === party) return { text: "Negotiating…", tone: "live" };
+      if (liveParty === party) return { text: "Thinking…", tone: "live" };
       const mine = party === "buyer" ? lastBuyerMove : lastVendorMove;
       return mine
-        ? { text: `Last move · ${mine.action}`, tone: party }
-        : { text: "Standing by", tone: "idle" };
+        ? { text: "Waiting for a reply", tone: party }
+        : { text: "Ready", tone: "idle" };
     }
-    return { text: "Standing by", tone: "idle" };
+    return { text: "Ready", tone: "idle" };
   }
 
   const buyerWalletTone: "idle" | "down" =
@@ -351,411 +423,455 @@ export default function Page() {
         ? "rejected"
         : "cleared";
 
+  const setBounds = (party: Party) => (b: Bounds) => {
+    setConfig((c) => ({ ...c, [party]: b }));
+    setPresetId(null);
+  };
+  const didFor = (party: Party) =>
+    parties.find((p) => p.party === party)?.agentDid ??
+    directory?.agents.find(
+      (a) => a.agent === (party === "buyer" ? "atlas" : "nimbus")
+    )?.did ??
+    null;
+  const delegationFor = (party: Party) =>
+    parties.find((p) => p.party === party)?.delegation ?? null;
+  const activePreset = PRESETS.find((p) => p.id === presetId);
+
   const dealRecord: DealRecord | null =
     receipt && contract && agreement
       ? { contract, agreement, moves, signatures, mppSteps, receipt }
       : null;
+
+  const done = phase === "executed" || phase === "failed";
+  const newestFirst = [...moves].reverse();
 
   return (
     <div className="shell">
       <header className="site-header">
         <div className="brand">
           <div className="brand-mark">
-            <IconMark size={26} />
+            <IconMark size={24} />
           </div>
-          <div>
-            <div className="brand-name">
-              Smart<b>Sign</b>
-            </div>
-            <div className="brand-sub">
-              Autonomous Agreement &amp; Settlement
-            </div>
+          <div className="brand-name">
+            Smart<b>Sign</b>
           </div>
         </div>
-        <div className="header-right">
-          <span className="chip">Anthropic Claude · Sonnet 4.6</span>
-          <span className="chip chip--mpp">
-            <span className="dot" />
-            MPP rail online
-          </span>
-        </div>
+        <Link className="header-link" href="/verify">
+          Check a contract file
+        </Link>
       </header>
 
       <section className="hero">
-        <h1>
-          Two AI agents <em>negotiate</em>, sign, and{" "}
-          <em className="v">settle</em> a contract — autonomously.
-        </h1>
-        <p>{DEAL.summary}</p>
-        <div className="hero-flow">
-          <span>
-            <b>01</b> Negotiate
-          </span>
-          <i>→</i>
-          <span>
-            <b>02</b> Draft
-          </span>
-          <i>→</i>
-          <span>
-            <b>03</b> Govern
-          </span>
-          <i>→</i>
-          <span>
-            <b>04</b> Sign · Ed25519
-          </span>
-          <i>→</i>
-          <span>
-            <b>05</b> Settle · MPP
-          </span>
+        <div className="hero-copy">
+          <h1>Watch two AI agents negotiate and sign a contract.</h1>
+          <p>
+            {BUYER_PROFILE.agentName} buys GPU capacity for {BUYER_PROFILE.org}.{" "}
+            {VENDOR_PROFILE.agentName} sells it for {VENDOR_PROFILE.org}. Each
+            can only agree to what its company has authorized, and every step
+            is signed so you can check it afterwards.
+          </p>
         </div>
-      </section>
 
-      <div className="control-bar">
-        <div className="control-group">
-          <label className="toggle">
+        <div className="setup">
+          <div className="setup-row">
+            <span className="setup-label">Scenario</span>
+            <div className="seg" role="group" aria-label="Scenario">
+              {PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  className={presetId === p.id ? "on" : ""}
+                  aria-pressed={presetId === p.id}
+                  disabled={settingsLocked}
+                  onClick={() => {
+                    setConfig(p.config);
+                    setPresetId(p.id);
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <p className="setup-hint">
+              {activePreset
+                ? activePreset.hint
+                : "You changed the limits yourself. Pick a scenario to reset them."}
+            </p>
+          </div>
+
+          <label className="setup-approve">
             <input
               type="checkbox"
               checked={guardrailEnabled}
               onChange={(e) => setGuardrailEnabled(e.target.checked)}
               disabled={settingsLocked}
             />
-            <span className="toggle-track" />
-            <span className="toggle-text">Governance guardrail</span>
+            <span className="switch" aria-hidden />
+            <span>Ask a person to approve deals over</span>
+            <span className="money-input">
+              $
+              <input
+                value={thresholdInput}
+                onChange={(e) => setThresholdInput(e.target.value)}
+                disabled={!guardrailEnabled || settingsLocked}
+                inputMode="numeric"
+                aria-label="Deal value above which a person must approve, in dollars"
+              />
+            </span>
           </label>
-          <div className="threshold">
-            <span>hold above</span>
-            <span>$</span>
-            <input
-              value={thresholdInput}
-              onChange={(e) => setThresholdInput(e.target.value)}
-              disabled={!guardrailEnabled || settingsLocked}
-              inputMode="numeric"
-              aria-label="Governance threshold in dollars"
-            />
-          </div>
+
+          {phase === "idle" && (
+            <button className="btn btn-primary btn-lg" onClick={start}>
+              <IconBolt size={16} />
+              Start the negotiation
+            </button>
+          )}
+          {busy && (
+            <button className="btn btn-lg" disabled>
+              <span className="btn-pulse" />
+              In progress
+            </button>
+          )}
+          {!busy && phase === "gate" && (
+            <button className="btn btn-lg" disabled>
+              Waiting for your approval below
+            </button>
+          )}
+          {done && !busy && (
+            <button className="btn btn-lg" onClick={resetState}>
+              <IconRefresh size={15} />
+              Set up a new deal
+            </button>
+          )}
         </div>
+      </section>
 
-        <div className="control-divider" />
-
-        <div className="phase-track">
-          {PHASES.map((p, i) => (
-            <Fragment key={p}>
-              {i > 0 && <span className="phase-sep" />}
-              <div
-                className={`phase-step ${i < activeStep ? "done" : ""} ${
-                  i === activeStep ? "active" : ""
-                }`}
-              >
-                <span className="pn">{i < activeStep ? "✓" : i + 1}</span>
-                <span className="pl">{p}</span>
-              </div>
-            </Fragment>
-          ))}
-        </div>
-
-        <div className="control-spacer" />
-
-        {phase === "idle" && (
-          <button className="btn btn-primary" onClick={start}>
-            <IconBolt size={16} />
-            Run autonomous deal
-          </button>
-        )}
-        {busy && (
-          <button className="btn" disabled>
-            <span className="btn-pulse" />
-            Agents working…
-          </button>
-        )}
-        {(phase === "executed" || phase === "failed") && !busy && (
-          <button className="btn btn-ghost" onClick={resetState}>
-            <IconRefresh size={15} />
-            Run again
-          </button>
-        )}
-      </div>
+      <ol className="stepper" aria-label="Progress">
+        {PHASES.map((p, i) => (
+          <li
+            key={p}
+            className={
+              i < activeStep ? "done" : i === activeStep ? "active" : undefined
+            }
+            aria-current={i === activeStep ? "step" : undefined}
+          >
+            <span className="step-dot">
+              {i < activeStep ? <IconCheck size={12} /> : i + 1}
+            </span>
+            {p}
+          </li>
+        ))}
+      </ol>
 
       <div className="console">
         <div className="agent-col">
           <AgentPanel
             profile={BUYER_PROFILE}
-            mandate={BUYER_MANDATE}
+            bounds={config.buyer}
+            onBoundsChange={setBounds("buyer")}
+            editable={!settingsLocked}
             counterpartyName={VENDOR_PROFILE.agentName}
             status={statusFor("buyer")}
             offer={buyerOffer}
             wallet={wallets.buyer}
             walletTone={buyerWalletTone}
+            did={didFor("buyer")}
+            principalTitle={PRINCIPAL_TITLE.buyer}
+            delegation={delegationFor("buyer")}
+            blockedMoves={blocks.filter((b) => b.party === "buyer").length}
           />
         </div>
 
         <div className="stage">
-          {phase === "idle" && (
-            <div className="empty-stage">
-              <div className="ring">
-                <IconSpark size={26} />
+          <div className="tabs" role="tablist">
+            {(
+              [
+                ["deal", "Deal", ""],
+                ["trust", "Proof", audit.length ? `${audit.length}` : ""],
+                ["protocol", "For developers", ""],
+              ] as [View, string, string][]
+            ).map(([id, label, count]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={view === id}
+                className={`tab ${view === id ? "on" : ""}`}
+                onClick={() => setView(id)}
+              >
+                {label}
+                {count && <span>{count}</span>}
+              </button>
+            ))}
+          </div>
+
+          {/* All three views stay mounted, so switching tabs never loses
+              what you did in one. */}
+          <div className="view" hidden={view !== "trust"}>
+            <TrustPanel
+              key={`trust-${runId}`}
+              parties={parties}
+              approval={approval}
+              audit={audit}
+              envelope={envelope}
+            />
+          </div>
+          <div className="view" hidden={view !== "protocol"}>
+            <ProtocolPanel
+              key={`protocol-${runId}`}
+              directory={directory}
+              traces={traces}
+            />
+          </div>
+
+          {/* The deal view reads newest-first: whatever just happened is at
+              the top, and the negotiation that led to it is underneath. */}
+          <div className="view" hidden={view !== "deal"}>
+            {phase === "idle" && (
+              <div className="empty-stage">
+                <h3>No deal yet</h3>
+                <p>
+                  Pick a scenario above. You can also change either side&apos;s
+                  limits in the panels left and right. Then start the
+                  negotiation and the offers will appear here, newest first.
+                </p>
               </div>
-              <h3>Console idle</h3>
-              <p>
-                Press <b>Run autonomous deal</b>. Two AI agents will negotiate
-                the terms live, draft a contract, clear governance, sign it with
-                Ed25519, and settle the first payment over MPP — with no human
-                writing a clause.
-              </p>
-            </div>
-          )}
+            )}
 
-          {busy && (
-            <div className="live-banner">
-              <span className="thinking">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span>{statusText}</span>
-            </div>
-          )}
+            {busy && (
+              <div className="live-banner" role="status">
+                <span className="thinking">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span>{statusText}</span>
+              </div>
+            )}
 
-          {moves.length > 0 && (
-            <div className="stage-card">
-              <div className="stage-card-head">
-                <div className="stage-card-title">
-                  <span className="idx">01</span>
-                  Live negotiation transcript
+            {failure && (
+              <section className="card outcome outcome--bad">
+                <div className="outcome-icon">
+                  <IconX size={20} />
                 </div>
-                <span className="stage-card-title">{moves.length} moves</span>
-              </div>
-              <div className="feed">
-                {moves.map((m, i) => (
-                  <MoveCard
-                    key={m.round}
-                    move={m}
-                    prevTerms={i > 0 ? moves[i - 1].terms : null}
-                  />
-                ))}
-                <div ref={feedEndRef} />
-              </div>
-            </div>
-          )}
+                <div>
+                  <h3>{failure.by ? "No deal" : "Stopped"}</h3>
+                  <p>{failure.reason}</p>
+                </div>
+              </section>
+            )}
 
-          {agreement && (
-            <div className="agreement">
-              <div className="agreement-head">
-                <span className="seal">
-                  <IconSeal size={17} />
-                </span>
-                <h3>Terms agreed</h3>
-                <span>
-                  {agreement.rounds} rounds · {BUYER_PROFILE.agentName} ⇄{" "}
-                  {VENDOR_PROFILE.agentName}
-                </span>
-              </div>
-              <div className="agreement-terms">
-                {TERM_FIELDS.map((f) => (
-                  <div className="at" key={f.key}>
-                    <div className="atk">{f.label}</div>
-                    <div className="atv">{f.render(agreement.terms[f.key])}</div>
+            {receipt && (
+              <section className="card receipt">
+                <div className="outcome outcome--good">
+                  <div className="outcome-icon">
+                    <IconCheck size={20} />
                   </div>
-                ))}
-                <div className="at">
-                  <div className="atk">Total contract value</div>
-                  <div className="atv accent">{usd0(agreement.tcv)}</div>
+                  <div>
+                    <h3>Signed and paid</h3>
+                    <p>
+                      Both agents signed contract {receipt.agreementId} and the
+                      first payment of {usd(receipt.firstSettlement)} went
+                      through.
+                    </p>
+                  </div>
                 </div>
-              </div>
-            </div>
-          )}
+                <dl className="facts facts--grid">
+                  <div>
+                    <dt>Total value</dt>
+                    <dd>{usd0(receipt.tcv)}</dd>
+                  </div>
+                  <div>
+                    <dt>Signatures</dt>
+                    <dd>{receipt.signatures} of 2 verified</dd>
+                  </div>
+                  <div>
+                    <dt>Payment reference</dt>
+                    <dd>
+                      <code>{receipt.settlementTxId}</code>
+                    </dd>
+                  </div>
+                  <div className="wide">
+                    <dt>Contract fingerprint (SHA-256)</dt>
+                    <dd>
+                      <code>{receipt.contractHash}</code>
+                    </dd>
+                  </div>
+                </dl>
+                {dealRecord && (
+                  <ExportBar
+                    record={dealRecord}
+                    envelope={envelope}
+                    onVerify={() => {
+                      setView("trust");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  />
+                )}
+              </section>
+            )}
 
-          {contract && (
-            <div ref={contractElRef}>
+            {mppSteps.length > 0 && (
+              <section className="card">
+                <header className="card-head">
+                  <h3>
+                    <IconCoin size={15} />
+                    First payment
+                  </h3>
+                  <span>Step {mppSteps.length} of 4 · simulated</span>
+                </header>
+                <MppRail
+                  steps={mppSteps}
+                  buyerBalance={wallets.buyer}
+                  vendorBalance={wallets.vendor}
+                  flowing={mppSteps.length > 0 && !receipt}
+                />
+              </section>
+            )}
+
+            {gate && gateMode !== "none" && (
+              <section className={`card gate gate--${gateMode}`}>
+                <div className="outcome">
+                  <div className="outcome-icon">
+                    {gateMode === "hold" && <IconPause size={18} />}
+                    {gateMode === "cleared" && <IconShield size={18} />}
+                    {gateMode === "rejected" && <IconX size={18} />}
+                  </div>
+                  <div>
+                    <h3>
+                      {gateMode === "hold" && "This deal needs your approval"}
+                      {gateMode === "rejected" && "You rejected this deal"}
+                      {gateMode === "cleared" &&
+                        (!gate.guardrailEnabled
+                          ? "Approval was turned off"
+                          : gate.decision === "auto"
+                            ? "No approval needed"
+                            : `Approved by the ${PRINCIPAL_TITLE.buyer}`)}
+                    </h3>
+                    <p>
+                      {gateMode === "hold" &&
+                        `It is worth ${usd0(gate.tcv)}. ${BUYER_PROFILE.agentName} may only sign deals up to ${usd0(gate.threshold)} on its own, so someone at ${BUYER_PROFILE.org} has to say yes. Neither agent signs until you do.`}
+                      {gateMode === "rejected" &&
+                        "Nothing was signed and no money moved."}
+                      {gateMode === "cleared" &&
+                        !gate.guardrailEnabled &&
+                        `${BUYER_PROFILE.agentName} signed the ${usd0(gate.tcv)} deal without asking anyone.`}
+                      {gateMode === "cleared" &&
+                        gate.guardrailEnabled &&
+                        gate.decision === "auto" &&
+                        `At ${usd0(gate.tcv)}, this deal is within the ${usd0(gate.threshold)} that ${BUYER_PROFILE.agentName} may sign on its own.`}
+                      {gateMode === "cleared" &&
+                        gate.guardrailEnabled &&
+                        gate.decision === "approval_required" &&
+                        (approval
+                          ? `The ${usd0(gate.tcv)} deal was over ${BUYER_PROFILE.agentName}'s ${usd0(gate.threshold)} limit. The approval is signed and attached to the contract, so anyone checking it later can see a person agreed.`
+                          : "Recording the approval…")}
+                    </p>
+                    {gateMode === "hold" && (
+                      <div className="gate-actions">
+                        <button className="btn btn-approve" onClick={approve}>
+                          <IconCheck size={15} />
+                          Approve and sign
+                        </button>
+                        <button className="btn btn-reject" onClick={reject}>
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {contract && (
               <ContractDoc
                 contract={contract}
                 signatures={signatures}
                 pendingParty={pendingParty}
               />
-            </div>
-          )}
+            )}
 
-          {gate && gateMode !== "none" && (
-            <div
-              ref={gateElRef}
-              className={`gate ${
-                gateMode === "cleared" ? "gate--cleared" : "gate--hold"
-              }`}
-            >
-              <div className="gate-top">
-                <div className="gate-icon">
-                  {gateMode === "hold" && <IconPause size={18} />}
-                  {gateMode === "cleared" && <IconShield size={18} />}
-                  {gateMode === "rejected" && <IconX size={18} />}
-                </div>
-                <div>
-                  <div className="gate-title">
-                    {gateMode === "hold" && "Human approval required"}
-                    {gateMode === "cleared" &&
-                      (gate.guardrailEnabled
-                        ? "Governance check cleared"
-                        : "Autonomous execution")}
-                    {gateMode === "rejected" &&
-                      "Rejected at the governance checkpoint"}
-                  </div>
-                  <div className="gate-desc">
-                    {gateMode === "hold" &&
-                      "The total contract value exceeds the governance threshold. Execution and settlement are paused until a human principal approves."}
-                    {gateMode === "cleared" &&
-                      !gate.guardrailEnabled &&
-                      "The governance guardrail is disabled — the agents execute and settle fully autonomously."}
-                    {gateMode === "cleared" &&
-                      gate.guardrailEnabled &&
-                      gate.decision === "auto" &&
-                      "The total contract value is within the guardrail threshold, so the agents proceed without human review."}
-                    {gateMode === "cleared" &&
-                      gate.guardrailEnabled &&
-                      gate.decision === "approval_required" &&
-                      "A human reviewer approved this deal at the governance checkpoint. The agents may now execute."}
-                    {gateMode === "rejected" &&
-                      "A human reviewer declined this deal. No signatures were applied and no funds moved."}
-                  </div>
-                </div>
-              </div>
-              <div className="gate-metrics">
-                <div className="gate-metric">
-                  <div className="gmk">Total contract value</div>
-                  <div
-                    className={`gmv ${gate.tcv > gate.threshold ? "over" : ""}`}
-                  >
-                    {usd0(gate.tcv)}
-                  </div>
-                </div>
-                <div className="gate-metric">
-                  <div className="gmk">Guardrail threshold</div>
-                  <div className="gmv">
-                    {gate.guardrailEnabled ? usd0(gate.threshold) : "disabled"}
-                  </div>
-                </div>
-                <div className="gate-metric">
-                  <div className="gmk">Checkpoint</div>
-                  <div
-                    className={`gmv ${gateMode === "cleared" ? "" : "over"}`}
-                  >
-                    {gateMode === "hold"
-                      ? "PAUSED"
-                      : gateMode === "rejected"
-                        ? "REJECTED"
-                        : "CLEARED"}
-                  </div>
-                </div>
-              </div>
-              {gateMode === "hold" && (
-                <div className="gate-actions">
-                  <button className="btn btn-approve" onClick={approve}>
-                    <IconCheck size={15} />
-                    Approve &amp; execute
-                  </button>
-                  <button className="btn btn-reject" onClick={reject}>
-                    <IconX size={15} />
-                    Reject deal
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+            {moves.length > 0 && (
+              <section className="card">
+                <header className="card-head">
+                  <h3>Negotiation</h3>
+                  <span>
+                    {agreement
+                      ? `Agreed in ${agreement.rounds} rounds`
+                      : `${moves.length} ${moves.length === 1 ? "offer" : "offers"} so far`}{" "}
+                    · newest first
+                  </span>
+                </header>
 
-          {mppSteps.length > 0 && (
-            <div className="stage-card" ref={mppElRef}>
-              <div className="stage-card-head">
-                <div className="stage-card-title">
-                  <IconCoin size={14} />
-                  Machine Payments Protocol · settlement
-                </div>
-                <span className="stage-card-title">{mppSteps.length} / 4</span>
-              </div>
-              <MppRail
-                steps={mppSteps}
-                buyerBalance={wallets.buyer}
-                vendorBalance={wallets.vendor}
-                flowing={mppSteps.length > 0 && !receipt}
-              />
-            </div>
-          )}
+                {agreement && (
+                  <div className="agreed">
+                    <div className="agreed-title">
+                      <IconSeal size={16} />
+                      Terms both sides agreed to
+                    </div>
+                    <dl className="facts facts--grid">
+                      {TERM_FIELDS.map((f) => (
+                        <div key={f.key}>
+                          <dt>{f.label}</dt>
+                          <dd>{f.render(agreement.terms[f.key])}</dd>
+                        </div>
+                      ))}
+                      <div>
+                        <dt>Total value</dt>
+                        <dd className="accent">{usd0(agreement.tcv)}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                )}
 
-          {receipt && (
-            <div className="receipt" ref={receiptElRef}>
-              <div className="receipt-seal">
-                <IconCheck size={30} />
-              </div>
-              <h2>
-                Agreement <em>executed &amp; settled</em>
-              </h2>
-              <p>
-                {BUYER_PROFILE.agentName} and {VENDOR_PROFILE.agentName}{" "}
-                negotiated, drafted, signed, and settled this contract
-                end-to-end — autonomously.
-              </p>
-              <div className="receipt-grid">
-                <div className="rg">
-                  <div className="rgk">Agreement</div>
-                  <div className="rgv">{receipt.agreementId}</div>
-                </div>
-                <div className="rg">
-                  <div className="rgk">Status</div>
-                  <div className="rgv">{receipt.status}</div>
-                </div>
-                <div className="rg rg--wide">
-                  <div className="rgk">Contract hash · SHA-256</div>
-                  <div className="rgv">{receipt.contractHash}</div>
-                </div>
-                <div className="rg">
-                  <div className="rgk">Signatures verified</div>
-                  <div className="rgv">{receipt.signatures} / 2 · Ed25519</div>
-                </div>
-                <div className="rg">
-                  <div className="rgk">Settlement transaction</div>
-                  <div className="rgv">{receipt.settlementTxId}</div>
-                </div>
-                <div className="rg">
-                  <div className="rgk">First settlement</div>
-                  <div className="rgv">{usd(receipt.firstSettlement)}</div>
-                </div>
-                <div className="rg">
-                  <div className="rgk">Total contract value</div>
-                  <div className="rgv">{usd0(receipt.tcv)}</div>
-                </div>
-              </div>
-              {dealRecord && <ExportBar record={dealRecord} />}
-            </div>
-          )}
+                {moves.length > 1 && (
+                  <ConvergenceChart
+                    moves={moves}
+                    buyerBounds={config.buyer}
+                    vendorBounds={config.vendor}
+                    agreed={!!agreement}
+                  />
+                )}
 
-          {failure && (
-            <div className="failbox">
-              <h3>
-                <IconX size={18} />
-                {failure.by
-                  ? "Negotiation ended — no deal"
-                  : "Execution halted"}
-              </h3>
-              <p>{failure.reason}</p>
-            </div>
-          )}
+                <ol className="thread" reversed>
+                  {newestFirst.map((m, i) => {
+                    const idx = moves.length - 1 - i;
+                    return (
+                      <MoveCard
+                        key={m.round}
+                        move={m}
+                        prevTerms={idx > 0 ? moves[idx - 1].terms : null}
+                        blocks={blocks.filter((b) => b.round === m.round)}
+                        latest={i === 0 && !agreement && phase === "negotiating"}
+                      />
+                    );
+                  })}
+                </ol>
+              </section>
+            )}
+          </div>
         </div>
 
         <div className="agent-col">
           <AgentPanel
             profile={VENDOR_PROFILE}
-            mandate={VENDOR_MANDATE}
+            bounds={config.vendor}
+            onBoundsChange={setBounds("vendor")}
+            editable={!settingsLocked}
             counterpartyName={BUYER_PROFILE.agentName}
             status={statusFor("vendor")}
             offer={vendorOffer}
             wallet={wallets.vendor}
             walletTone={vendorWalletTone}
+            did={didFor("vendor")}
+            principalTitle={PRINCIPAL_TITLE.vendor}
+            delegation={delegationFor("vendor")}
+            blockedMoves={blocks.filter((b) => b.party === "vendor").length}
           />
         </div>
       </div>
 
       <footer className="site-footer">
-        <span>SmartSign — agentic contract demo</span>
-        <span>
-          Real Ed25519 signatures · simulated MPP settlement · built on the
-          Claude API
-        </span>
+        A demo. The negotiation runs live on Claude Opus 5.5 and every
+        signature is real. Payments are simulated; no money moves.
       </footer>
     </div>
   );

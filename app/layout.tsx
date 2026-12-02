@@ -1,31 +1,33 @@
 import type { Metadata } from "next";
-import { Bricolage_Grotesque, IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
+import { Schibsted_Grotesk, Newsreader, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
-const display = Bricolage_Grotesque({
+// One grotesque for the whole interface, a serif for the contract document
+// itself, and a mono face for identifiers and code only.
+const sans = Schibsted_Grotesk({
   subsets: ["latin"],
-  variable: "--font-display",
+  variable: "--f-sans",
   display: "swap",
 });
 
-const sans = IBM_Plex_Sans({
+const serif = Newsreader({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-sans",
+  style: ["normal", "italic"],
+  variable: "--f-serif",
   display: "swap",
 });
 
-const mono = IBM_Plex_Mono({
+const mono = JetBrains_Mono({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-mono",
+  weight: ["400", "500"],
+  variable: "--f-mono",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "SmartSign · Autonomous Agreement & Settlement",
+  title: "SmartSign · Contracts negotiated and signed by AI agents",
   description:
-    "Two AI agents negotiate, sign, and settle a contract autonomously over the Machine Payments Protocol.",
+    "Two AI agents negotiate, sign, and settle a contract under human-delegated authority, with a result anyone can verify.",
 };
 
 export default function RootLayout({
@@ -34,7 +36,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${display.variable} ${sans.variable} ${mono.variable}`}
+      className={`${sans.variable} ${serif.variable} ${mono.variable}`}
     >
       <body>{children}</body>
     </html>

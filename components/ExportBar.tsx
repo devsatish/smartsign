@@ -1,8 +1,17 @@
 import { useState } from "react";
-import type { DealRecord } from "@/lib/types";
+import type { DealRecord, Envelope } from "@/lib/types";
+import { downloadEnvelope } from "@/lib/envelope-client";
 import { IconDownload, IconMail, IconCheck, IconX } from "./icons";
 
-export function ExportBar({ record }: { record: DealRecord }) {
+export function ExportBar({
+  record,
+  envelope,
+  onVerify,
+}: {
+  record: DealRecord;
+  envelope: Envelope | null;
+  onVerify: () => void;
+}) {
   const [email, setEmail] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [emailing, setEmailing] = useState(false);
@@ -68,7 +77,7 @@ export function ExportBar({ record }: { record: DealRecord }) {
 
   return (
     <div className="export-bar">
-      <div className="export-label">Export this execution record</div>
+      <div className="export-label">Keep a copy</div>
       <div className="export-row">
         <button
           className="btn export-dl"
@@ -80,8 +89,19 @@ export function ExportBar({ record }: { record: DealRecord }) {
           ) : (
             <IconDownload size={15} />
           )}
-          {downloading ? "Generating…" : "Download signed PDF"}
+          {downloading ? "Preparing…" : "Download PDF"}
         </button>
+        {envelope && (
+          <>
+            <button className="btn" onClick={() => downloadEnvelope(envelope)}>
+              <IconDownload size={15} />
+              Download contract file
+            </button>
+            <button className="btn btn-ghost" onClick={onVerify}>
+              Check it
+            </button>
+          </>
+        )}
         <div className="export-mail">
           <span className="export-mail-icon">
             <IconMail size={14} />
@@ -99,7 +119,7 @@ export function ExportBar({ record }: { record: DealRecord }) {
             onClick={sendEmail}
             disabled={busy}
           >
-            {emailing ? "Sending…" : "Email it"}
+            {emailing ? "Sending…" : "Email the PDF"}
           </button>
         </div>
       </div>
@@ -110,8 +130,9 @@ export function ExportBar({ record }: { record: DealRecord }) {
         </div>
       )}
       <div className="export-hint">
-        The PDF carries the contract, both Ed25519 signatures, the full
-        negotiation transcript, and the MPP settlement. Emailing needs a free
+        The PDF is for people to read. The contract file (.json) holds the
+        contract, both signatures and the full record, and anyone can check it
+        on the Proof tab. Emailing needs a free
         Resend API key; its test sender delivers to your own Resend account
         email.
       </div>

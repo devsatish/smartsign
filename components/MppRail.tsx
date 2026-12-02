@@ -18,7 +18,7 @@ export function MppRail({
     <div>
       <div className="mpp-wallets">
         <div className="mpp-wallet mpp-wallet--buyer">
-          <div className="mwk">Payer · {BUYER_PROFILE.walletId}</div>
+          <div className="mwk">Pays</div>
           <div className="mworg">{BUYER_PROFILE.org}</div>
           <div className="mwbal">{usd0(buyerBalance)}</div>
         </div>
@@ -26,17 +26,17 @@ export function MppRail({
           <IconArrow size={28} />
         </div>
         <div className="mpp-wallet mpp-wallet--vendor">
-          <div className="mwk">Payee · {VENDOR_PROFILE.walletId}</div>
+          <div className="mwk">Receives</div>
           <div className="mworg">{VENDOR_PROFILE.org}</div>
           <div className="mwbal">{usd0(vendorBalance)}</div>
         </div>
       </div>
 
       <div className="mpp-steps">
-        {steps.map((s, i) => (
+        {[...steps].reverse().map((s) => (
           <div className="mpp-step" key={s.step}>
             <div className="mpp-rail-col">
-              <div className="mpp-node">{i + 1}</div>
+              <div className="mpp-node">{steps.indexOf(s) + 1}</div>
               <div className="mpp-rail-line" />
             </div>
             <div className="mpp-step-body">
