@@ -24,7 +24,7 @@ function SignBlock({
       <div className={`sign-block sign-block--${party}`}>
         <div className="sign-waiting">
           <span className={`sign-pending-dot ${pending ? "active" : ""}`} />
-          {pending ? "Signing the agreement…" : "Awaiting agent signature"}
+          {pending ? `${cp.agentName} is signing…` : `${cp.agentName} has not signed yet`}
         </div>
       </div>
     );
@@ -35,26 +35,26 @@ function SignBlock({
       <div className="sign-head">
         <div>
           <div className="sign-name">{cp.agentName}</div>
-          <div className="sign-by">on behalf of {cp.org}</div>
+          <div className="sign-by">for {cp.org}</div>
         </div>
         {sig.verified && (
           <span className="sign-verified">
             <IconCheck size={13} />
-            VERIFIED
+            Signature verified
           </span>
         )}
       </div>
       <div className="sig-rows">
         <div className="sig-row">
-          <span className="sk">Scheme</span>
+          <span className="sk">Method</span>
           <span className="sv">{sig.algorithm}</span>
         </div>
         <div className="sig-row">
-          <span className="sk">Key fp</span>
+          <span className="sk">Key</span>
           <span className="sv">{trunc(sig.publicKeyFingerprint, 14, 12)}</span>
         </div>
         <div className="sig-row">
-          <span className="sk">Sig</span>
+          <span className="sk">Signature</span>
           <span className="sv">{trunc(sig.signature, 16, 14)}</span>
         </div>
         <div className="sig-row">
@@ -87,11 +87,11 @@ export function ContractDoc({
         <div className="contract-top">
           <div>
             <h1 className="contract-title">{contract.title}</h1>
-            <div className="contract-protocol">{contract.protocol}</div>
+            <div className="contract-protocol">Negotiated and signed by software agents</div>
           </div>
           <div className="contract-id">
             <div className="cid">{contract.id}</div>
-            <div className="cdate">EFFECTIVE {contract.effectiveDate}</div>
+            <div className="cdate">Effective {contract.effectiveDate}</div>
           </div>
         </div>
 
@@ -100,14 +100,14 @@ export function ContractDoc({
             <div className="crole">Buyer</div>
             <div className="corg">{contract.buyer.org}</div>
             <div className="cagent">
-              agent {contract.buyer.agentName} · {contract.buyer.walletId}
+              Signed by its agent, {contract.buyer.agentName}
             </div>
           </div>
           <div className="cparty cparty--vendor">
             <div className="crole">Vendor</div>
             <div className="corg">{contract.vendor.org}</div>
             <div className="cagent">
-              agent {contract.vendor.agentName} · {contract.vendor.walletId}
+              Signed by its agent, {contract.vendor.agentName}
             </div>
           </div>
         </div>
@@ -116,15 +116,15 @@ export function ContractDoc({
 
         <div className="contract-economics">
           <div className="ceco">
-            <div className="eck">Monthly value</div>
+            <div className="eck">Per month</div>
             <div className="ecv">{usd0(contract.economics.monthlyValue)}</div>
           </div>
           <div className="ceco">
-            <div className="eck">First MPP settlement</div>
+            <div className="eck">First payment</div>
             <div className="ecv">{usd0(contract.economics.firstSettlement)}</div>
           </div>
           <div className="ceco ceco--tcv">
-            <div className="eck">Total contract value</div>
+            <div className="eck">Total value</div>
             <div className="ecv">{usd0(contract.economics.tcv)}</div>
           </div>
         </div>

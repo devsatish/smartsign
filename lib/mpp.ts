@@ -5,7 +5,14 @@
 // style payment request, a signed payment mandate from the payer agent, and an
 // atomic settlement recorded to a ledger. The numbers and balances are mock.
 
-import type { Contract, MppStep, StreamEvent } from "./types";
+import type {
+  Contract,
+  MppStep,
+  PaymentMandate,
+  StreamEvent,
+} from "./types";
+import { prove } from "./identity";
+import { agentDid, agentKey } from "./delegation";
 import { usd, usd0, num } from "./format";
 import { BUYER_PROFILE, VENDOR_PROFILE } from "./scenario";
 
@@ -27,9 +34,46 @@ function addMonths(iso: string, months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * The mandate is the one real artifact on this simulated rail: the payer agent
+ * signs a single-use authorization bound to one invoice and one contract.
+ */
+export function signMandate(
+  contract: Contract,
+  ids: {
+    mandateId: string;
+    invoiceId: string;
+    envelopeId: string;
+    contractHash: string;
+  }
+): PaymentMandate {
+  const body: Omit<PaymentMandate, "proof"> = {
+    type: "SmartSignPaymentMandate/v1",
+    id: ids.mandateId,
+    envelopeId: ids.envelopeId,
+    contractHash: ids.contractHash,
+    invoiceId: ids.invoiceId,
+    amount: contract.economics.firstSettlement,
+    currency: "USD",
+    payer: agentDid("buyer"),
+    payeeWallet: contract.vendor.walletId,
+    singleUse: true,
+    issuedAt: new Date().toISOString(),
+  };
+  return { ...body, proof: prove(agentKey("buyer"), body) };
+}
+
 export interface SettlementResult {
   settlementTxId: string;
+  mandate: PaymentMandate;
 }
+
+type Audit = (
+  type: string,
+  actor: string,
+  summary: string,
+  data?: Record<string, unknown>
+) => Promise<void>;
 
 /**
  * Runs the four-step MPP settlement and streams each step. Returns the
@@ -37,7 +81,8 @@ export interface SettlementResult {
  */
 export async function runSettlement(
   contract: Contract,
-  emit: (e: StreamEvent) => Promise<void>
+  emit: (e: StreamEvent) => Promise<void>,
+  ctx: { envelopeId: string; contractHash: string; audit: Audit }
 ): Promise<SettlementResult> {
   const amount = contract.economics.firstSettlement;
   const buyerStart = BUYER_PROFILE.walletStart;
@@ -67,7 +112,20 @@ export async function runSettlement(
     wallets: { buyer: buyerStart, vendor: vendorStart },
   };
   await emit({ type: "mpp", step: invoice });
+  await ctx.audit(
+    "payment.requested",
+    agentDid("vendor"),
+    `${contract.vendor.agentName} requested the first settlement`,
+    { invoiceId, amount }
+  );
   await sleep(1100);
+
+  const mandate = signMandate(contract, {
+    mandateId,
+    invoiceId,
+    envelopeId: ctx.envelopeId,
+    contractHash: ctx.contractHash,
+  });
 
   // Step 2 — Buyer's agent checks policy and signs a payment mandate.
   const authorization: MppStep = {
@@ -84,10 +142,17 @@ export async function runSettlement(
       { label: "Payer", value: `${contract.buyer.org} · ${contract.buyer.walletId}` },
       { label: "Policy check", value: "PASS · within agent spend authority" },
       { label: "Scope", value: "single settlement · non-reusable" },
+      { label: "Signature", value: `Ed25519 · ${mandate.proof.signature.slice(0, 28)}…` },
     ],
     wallets: { buyer: buyerStart, vendor: vendorStart },
   };
   await emit({ type: "mpp", step: authorization });
+  await ctx.audit(
+    "payment.authorized",
+    agentDid("buyer"),
+    `${contract.buyer.agentName} signed a single-use payment mandate`,
+    { mandateId, invoiceId, amount }
+  );
   await sleep(1100);
 
   // Step 3 — The rail settles atomically.
@@ -111,6 +176,10 @@ export async function runSettlement(
     wallets: { buyer: buyerAfter, vendor: vendorAfter },
   };
   await emit({ type: "mpp", step: settlement });
+  await ctx.audit("payment.settled", "smartsign", "First payment settled (simulated rail)", {
+    txId,
+    amount,
+  });
   await sleep(1100);
 
   // Step 4 — Receipt + forward schedule.
@@ -138,5 +207,5 @@ export async function runSettlement(
   await emit({ type: "mpp", step: receipt });
   await sleep(700);
 
-  return { settlementTxId: txId };
+  return { settlementTxId: txId, mandate };
 }

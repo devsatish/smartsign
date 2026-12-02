@@ -9,7 +9,10 @@ function shortId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase();
 }
 
-export function draftContract(terms: DealTerms): Contract {
+export function draftContract(
+  terms: DealTerms,
+  dids: { buyer: string; vendor: string }
+): Contract {
   const now = new Date();
   const tcv = tcvOf(terms);
   const monthlyValue = monthlyValueOf(terms);
@@ -82,12 +85,13 @@ export function draftContract(terms: DealTerms): Contract {
       n: 6,
       heading: "Autonomous Execution & Governance",
       body:
-        `Each party's agent affixes an Ed25519 signature over the SHA-256 hash ` +
-        `of this Agreement; both signatures are independently verified before ` +
-        `execution. Where the Buyer's governance policy flags the deal, ` +
-        `execution and settlement are withheld until a human principal ` +
-        `approves. Absent such a flag, the agents execute and settle ` +
-        `autonomously.`,
+        `Each agent signs this Agreement with its persistent Ed25519 identity ` +
+        `key, under a delegation credential signed by a human principal of its ` +
+        `organization. A signature is valid only while that delegation is in ` +
+        `force and the Agreement is within the authority it grants. Where the ` +
+        `total contract value exceeds a party's autonomous limit, execution ` +
+        `and settlement are withheld until that party's principal co-signs. ` +
+        `The signed envelope and its audit trail are the record of execution.`,
     },
   ];
 
@@ -101,12 +105,14 @@ export function draftContract(terms: DealTerms): Contract {
       agentName: buyer.agentName,
       role: buyer.role,
       walletId: buyer.walletId,
+      agentDid: dids.buyer,
     },
     vendor: {
       org: vendor.org,
       agentName: vendor.agentName,
       role: vendor.role,
       walletId: vendor.walletId,
+      agentDid: dids.vendor,
     },
     recital,
     terms,
